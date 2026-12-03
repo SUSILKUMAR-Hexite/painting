@@ -19,17 +19,17 @@ PORT=8080 ADMIN_KEY=secret npm start
 | Mockup feature | Where |
 |---|---|
 | Announcement bar, header nav with deity/occasion menus, search | `index.html`, `app.js › initShell` |
-| Hero, trust strip, shop by deity, bestsellers with price chips | Home (`#/`) |
-| View-on-Wall: upload a wall photo, true-scale painting, drag to place | `#/wall` (also linked from every product) |
-| Occasions + 3-question gift finder | Home → `#/shop?…&finder=1` |
-| Artisan video section, customer reviews | Home, `#/artisans` |
-| Product page: gallery, size/frame options, gift wrap, EMI, stock cues, pincode delivery date + COD check, trust pills, WhatsApp advisor, tabs (story / Vastu / specs / shipping), pairs-with | `#/product/<slug>` |
+| Hero, trust strip, shop by deity, bestsellers with price chips | Home (`/`) |
+| View-on-Wall: upload a wall photo, true-scale painting, drag to place | `/wall` (also linked from every product) |
+| Occasions + 3-question gift finder | Home → `/shop?…&finder=1` |
+| Artisan video section, customer reviews | Home, `/artisans` |
+| Product page: gallery, size/frame options, gift wrap, EMI, stock cues, pincode delivery date + COD check, trust pills, WhatsApp advisor, tabs (story / Vastu / specs / shipping), pairs-with | `/product/<slug>` |
 | Mobile product page: swipeable gallery, sticky "Add to Cart / Buy Now · ₹" bar | Same page, under 600px wide |
-| Shop with deity / budget / occasion filters, sort, search | `#/shop` |
-| Cart, checkout (UPI / card / EMI / COD / PayPal choice), order confirmation + WhatsApp confirm | `#/cart`, `#/checkout`, `#/order/<id>` |
-| Custom portraits & corporate gifting enquiry forms (bulk tiers) | `#/custom-portraits`, `#/corporate` |
-| Certificate QR verification | `#/verify?code=TG-2026-0142` (print this URL as the QR) |
-| Help/learn pages (shipping, returns, spot a real Tanjore, Vastu, care, contact) | `#/page/<key>` |
+| Shop with deity / budget / occasion filters, sort, search | `/shop` |
+| Cart, checkout (UPI / card / EMI / COD / PayPal choice), order confirmation + WhatsApp confirm | `/cart`, `/checkout`, `/order/<id>` |
+| Custom portraits & corporate gifting enquiry forms (bulk tiers) | `/custom-portraits`, `/corporate` |
+| Certificate QR verification | `/verify?code=TG-2026-0142` (print this URL as the QR) |
+| Learn guides, FAQ, help pages (shipping, returns, about, contact) | `/learn`, `/learn/<guide>`, `/faq`, `/help/<key>`, `/about`, `/contact` |
 | Floating "Talk to an art advisor" WhatsApp button | every page |
 
 Orders and enquiries are saved to `data/orders.json` and `data/enquiries.json`, and you can view them and update order status in `/admin`.
@@ -47,6 +47,17 @@ Everything the client will want to change is in **`public/js/data.js`**:
 
 Prices are samples. Text in `[brackets]` marks content still to come: photos, reviews, ratings, artisan names, address.
 
+## SEO, AEO, GEO and social
+
+- **Real URLs + server-rendered HTML:** every page (`/shop/krishna`, `/product/<slug>`, `/learn/...`) is served with its own title, description, canonical, Open Graph/Twitter tags, JSON-LD and crawlable content, so it works without JavaScript. Old `#/` links redirect automatically.
+- **Shared module:** [public/js/seo.js](public/js/seo.js) holds routes, meta and schema for both the server and the browser.
+- **Schema:** Organization/OnlineStore, WebSite + SearchAction, Product with per-size Offers (shipping + return policy), BreadcrumbList, FAQPage, Article, CollectionPage, Service.
+- **Crawl files:** `/sitemap.xml` (with image entries), `/robots.txt` (AI crawlers allowed), `/llms.txt` (plain summary for AI assistants).
+- **Content:** product stories, deity intros, 12 FAQs, 5 learn guides and about/contact pages live in `data.js` (`faqs`, `pages`).
+- **Social images:** `node scripts/gen-og.js` makes 1200×630 PNGs in `public/img/og/` (needs Chrome or Edge). Re-run it after changing products.
+
+**Before launch:** set `SITE_URL=https://your-domain` (canonical URLs + sitemap), fill `config.social` and `config.business` in `data.js`, serve over HTTPS, submit the sitemap in Google Search Console and Bing Webmaster Tools, and add `rating` / `reviewCount` to products once you have real reviews (star ratings then appear in schema).
+
 ## Known MVP limits / next steps
 
 1. **Payments are not captured online yet.** Checkout records the order and the chosen method, then the team sends a payment link on WhatsApp. Next step: integrate Razorpay (UPI, cards, no-cost EMI) plus PayPal for international orders.
@@ -54,5 +65,4 @@ Prices are samples. Text in `[brackets]` marks content still to come: photos, re
 3. **No order emails or WhatsApp notifications.** Add the WhatsApp Business API or email for "order received" alerts.
 4. **Certificate lookup is static.** Move it to the server/database when real certificates are issued.
 5. **Reviews and ratings are placeholders.** Plug in a review provider or collect reviews after delivery.
-6. **SEO:** this is a hash-routed SPA. For organic search, migrate the same components to a server-rendered framework (e.g. Next.js) or Shopify theme before heavy SEO investment.
 7. **Hosting:** any Node host (Render, Railway, a VPS). Keep `data/` on a persistent disk and serve over HTTPS.

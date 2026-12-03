@@ -38,9 +38,9 @@
     return { txt: 'In stock · ready to ship', cls: 'ok', ready: true };
   }
 
-  function art(p, label = '[Photo]', cls = '', frameSwatch = '') {
+  function art(p, label = '[Photo]', cls = '', frameSwatch = '', eager = false) {
     const style = `--c:${p.color};${frameSwatch ? `--frame:${frameSwatch};` : ''}`;
-    const inner = p.image ? `<img src="${esc(p.image)}" alt="${esc(p.name)} Tanjore painting" loading="lazy">` : `<div class="arch">${esc(label)}</div>`;
+    const inner = p.image ? `<img src="${esc(p.image)}" alt="${esc(p.name)} Tanjore painting in 22K gold foil" width="300" height="400" ${eager ? 'fetchpriority="high"' : 'loading="lazy" decoding="async"'}>` : `<div class="arch">${esc(label)}</div>`;
     return `<div class="art ${cls}" style="${style}">${inner}</div>`;
   }
 
@@ -68,7 +68,7 @@
     const s = sizeId || p.defaultSize;
     const price = p.prices[s];
     const st = stockInfo(p, s);
-    const href = `#/product/${p.slug}?size=${s}`;
+    const href = `/product/${p.slug}${s === p.defaultSize ? '' : '?size=' + s}`;
     return `<article class="card">
       <a class="card-media" href="${href}" aria-label="${esc(p.name)}">
         ${p.badge ? `<span class="badge ${badgeCls(p.badge)}">${esc(p.badge)}</span>` : ''}
@@ -136,15 +136,17 @@
   // ---------------------------------------------------------------- shell
   function initShell() {
     $('#announce').innerHTML = `<span>${esc(C.announcement)}</span><span><b>${esc(C.announcement2)}</b></span>`;
-    $('#deityMenu').innerHTML = DEITIES.map((d) => `<a href="#/shop?deity=${d.slug}">${esc(d.name)}</a>`).join('') + '<a href="#/shop"><b>View all</b></a>';
-    $('#occasionMenu').innerHTML = OCC.map((o) => `<a href="${o.link || '#/shop?occasion=' + o.slug}">${esc(o.name)}</a>`).join('');
+    $('#deityMenu').innerHTML = DEITIES.map((d) => `<a href="/shop/${d.slug}">${esc(d.name)}</a>`).join('') + '<a href="/shop"><b>View all</b></a>';
+    const SOC = { instagram: 'Instagram', facebook: 'Facebook', youtube: 'YouTube', pinterest: 'Pinterest', x: 'X' };
+    $('#footerSocial').innerHTML = Object.entries(C.social || {}).filter(([, u]) => u).map(([k, u]) => `<a href="${esc(u)}" target="_blank" rel="noopener me">${SOC[k] || k}</a>`).join('');
+    $('#occasionMenu').innerHTML = OCC.map((o) => `<a href="${o.link || '/shop?occasion=' + o.slug}">${esc(o.name)}</a>`).join('');
     $('#year').textContent = new Date().getFullYear();
     $('#waFloat').href = wa('Hello Thanjai Gold, I would like help choosing a Tanjore painting.');
     $('#menuToggle').addEventListener('click', () => $('#mainNav').classList.toggle('open'));
     $('#searchForm').addEventListener('submit', (e) => {
       e.preventDefault();
       const q = $('#searchInput').value.trim();
-      location.hash = '#/shop' + (q ? '?q=' + encodeURIComponent(q) : '');
+      go('/shop' + (q ? '?q=' + encodeURIComponent(q) : ''));
     });
     // Delegated quick add-to-cart (product cards)
     document.addEventListener('click', (e) => {
@@ -152,47 +154,81 @@
       if (!b) return;
       const p = bySlug(b.dataset.add);
       Cart.add({ slug: p.slug, size: b.dataset.size || p.defaultSize });
-      toast(`Added <b>${esc(p.name)}</b> to cart <a href="#/cart">View cart →</a>`);
+      toast(`Added <b>${esc(p.name)}</b> to cart <a href="/cart">View cart →</a>`);
     });
     updateCartCount();
   }
 
   // ---------------------------------------------------------------- router
-  function parseHash() {
-    const h = location.hash.slice(1) || '/';
-    const [path, qs] = h.split('?');
-    return { parts: path.split('/').filter(Boolean).map(decodeURIComponent), q: new URLSearchParams(qs || '') };
+  function go(url, replace) {
+    const u = new URL(url, location.origin);
+    history[replace ? 'replaceState' : 'pushState'](null, '', u.pathname + u.search);
+    route();
+  }
+
+  function applyHead(m) {
+    document.title = m.title;
+    $$('[data-seo]', document.head).forEach((el) => el.remove());
+    document.head.insertAdjacentHTML('beforeend', TGSEO.headTags(m));
   }
 
   function route() {
-    const { parts, q } = parseHash();
+    const path = location.pathname;
+    const r = TGSEO.match(path);
+    const q = new URLSearchParams(location.search);
     document.body.className = '';
     $('#mainNav').classList.remove('open');
-    const [a, b] = parts;
     const routes = {
-      '': renderHome,
-      shop: () => renderShop(q),
-      product: () => (bySlug(b) ? renderProduct(bySlug(b), q) : render404()),
+      home: renderHome,
+      shop: () => renderShop(q, r.deity),
+      product: () => renderProduct(bySlug(r.slug), q),
       cart: renderCart,
       checkout: renderCheckout,
-      order: () => renderOrder(b),
+      order: () => renderOrder(r.id),
       wall: () => renderWall(q),
       'custom-portraits': renderCustom,
       corporate: renderCorporate,
       artisans: renderArtisans,
       verify: () => renderVerify(q),
-      page: () => renderPage(b),
+      page: () => renderPage(r.key),
+      learn: renderLearn,
+      faq: renderFaq,
     };
-    (routes[a || ''] || render404)();
+    (routes[r.name] || render404)();
+    if (location.pathname !== path) return; // the view redirected (e.g. empty checkout -> cart)
+    applyHead(TGSEO.meta(r, q, location.origin));
     window.scrollTo(0, 0);
     app.focus({ preventScroll: true });
   }
 
-  function setTitle(t) { document.title = t ? `${t} · Thanjai Gold` : 'Thanjai Gold · Authentic Tanjore Paintings in 22K Gold Foil'; }
+  // Client-side navigation for internal links (real URLs, crawlable without JS)
+  function interceptLinks() {
+    document.addEventListener('click', (e) => {
+      const a = e.target.closest('a[href]');
+      if (!a || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      if ((a.target && a.target !== '_self') || a.hasAttribute('download')) return;
+      const u = new URL(a.href, location.href);
+      if (u.origin !== location.origin || /^\/(api|admin)/.test(u.pathname) || /\.[a-z0-9]+$/i.test(u.pathname)) return;
+      if (u.pathname === location.pathname && u.search === location.search && u.hash) return; // in-page anchor
+      e.preventDefault();
+      go(u.pathname + u.search);
+    });
+    window.addEventListener('popstate', route);
+  }
+
+  // Old #/ links (bookmarks, shared WhatsApp links) -> real URLs
+  function migrateHashUrl() {
+    if (!location.hash.startsWith('#/')) return;
+    const [p, qs] = location.hash.slice(1).split('?');
+    let path = TGSEO.LEGACY[p] || p;
+    const q = new URLSearchParams(qs || '');
+    if (path === '/shop' && q.get('deity')) { path = '/shop/' + q.get('deity'); q.delete('deity'); }
+    const str = q.toString();
+    history.replaceState(null, '', path + (str ? '?' + str : ''));
+  }
 
   // ---------------------------------------------------------------- home
   function renderHome() {
-    setTitle('');
     const hero = { ...bySlug('baby-krishna-butter-pot'), name: 'Baby Krishna Tanjore painting' };
     const deities = DEITIES.slice(0, 7);
     app.innerHTML = `
@@ -203,12 +239,12 @@
           <h1>Authentic Tanjore paintings, finished in 22K gold foil</h1>
           <p>Every piece is made by hand by a Thanjavur artisan family, signed, and shipped with a certificate of authenticity.</p>
           <div class="hero-ctas">
-            <a class="btn btn-gold" href="#/shop?sort=bestseller">Shop Bestsellers</a>
+            <a class="btn btn-gold" href="/shop?sort=bestseller">Shop Bestsellers</a>
             <button class="btn btn-ghost-light" id="toFinder">Find a Gift in 30 Seconds</button>
           </div>
           <div class="small"><span class="stars">★★★★★</span> &nbsp;[Rating] from [number] verified buyers</div>
         </div>
-        <div class="hero-art">${art(hero, '[Hero video: slow zoom on gold foil, Krishna painting]')}</div>
+        <div class="hero-art">${art(hero, '[Hero video: slow zoom on gold foil, Krishna painting]', '', '', true)}</div>
       </div>
     </section>
 
@@ -221,9 +257,9 @@
 
     <section class="section">
       <div class="container">
-        <div class="section-head"><h2 class="section-title">Shop by deity</h2><a class="link" href="#/shop">View all</a></div>
+        <div class="section-head"><h2 class="section-title">Shop by deity</h2><a class="link" href="/shop">View all</a></div>
         <div class="deity-row">
-          ${deities.map((d) => `<a class="deity" href="#/shop?deity=${d.slug}"><div class="circle"><div style="background:${d.color};overflow:hidden">${d.image ? `<img src="${esc(d.image)}" alt="${esc(d.name)}" loading="lazy" style="width:100%;height:100%;object-fit:cover">` : '[Photo]'}</div></div>${esc(d.name)}</a>`).join('')}
+          ${deities.map((d) => `<a class="deity" href="/shop/${d.slug}"><div class="circle"><div style="background:${d.color};overflow:hidden">${d.image ? `<img src="${esc(d.image)}" alt="${esc(d.name)} Tanjore painting" width="200" height="200" loading="lazy" decoding="async" style="width:100%;height:100%;object-fit:cover">` : '[Photo]'}</div></div>${esc(d.name)}</a>`).join('')}
         </div>
       </div>
     </section>
@@ -247,9 +283,9 @@
           <div class="eyebrow">Try before you buy</div>
           <h2>See it on your own wall before you order</h2>
           <p>Snap a photo of your pooja room or living room. We place the painting at true scale so you know exactly which size fits.</p>
-          <a class="btn btn-gold" href="#/wall">Try View-on-Wall</a>
+          <a class="btn btn-gold" href="/wall">Try View-on-Wall</a>
         </div>
-        <a class="wall-preview" href="#/wall" aria-label="Open view on wall">
+        <a class="wall-preview" href="/wall" aria-label="Open view on wall">
           ${art(bySlug('vinayaka-lotus-throne'), '')}
           <span class="dim">24 in</span>
           <span class="tag">Your wall · 18×24 in shown</span>
@@ -261,7 +297,7 @@
       <div class="container">
         <div class="section-head"><h2 class="section-title">Gifts for every occasion</h2></div>
         <div class="occ-grid">
-          ${OCC.slice(0, 3).map((o) => `<a class="occ" style="background:${o.color}" href="${o.link || '#/shop?occasion=' + o.slug}"><h3>${esc(o.name)}</h3><span>${esc(o.blurb)}</span><b>Shop now →</b></a>`).join('')}
+          ${OCC.slice(0, 3).map((o) => `<a class="occ" style="background:${o.color}" href="${o.link || '/shop?occasion=' + o.slug}"><h3>${esc(o.name)}</h3><span>${esc(o.blurb)}</span><b>Shop now →</b></a>`).join('')}
         </div>
         <form class="finder" id="finder">
           <div><h3>Not sure what to pick?</h3><div class="muted small">Answer 3 quick questions and we'll suggest the perfect painting.</div></div>
@@ -278,13 +314,35 @@
       </div>
     </section>
 
+    <section class="section learn-band">
+      <div class="container split" style="align-items:start">
+        <div>
+          <div class="eyebrow">Know your art</div>
+          <h2 class="section-title" style="margin-bottom:14px">What is a Tanjore painting?</h2>
+          <p>${esc(window.TG.faqs[0].a)}</p>
+          <ul class="facts">
+            <li><b>22K</b><span>genuine gold foil</span></li>
+            <li><b>3–6 weeks</b><span>of handwork per piece</span></li>
+            <li><b>GI-tagged</b><span>Thanjavur craft</span></li>
+            <li><b>QR</b><span>verifiable certificate</span></li>
+          </ul>
+          <p><a class="link" href="/learn/what-is-tanjore-painting">Read the full guide →</a> &nbsp; <a class="link" href="/learn/tanjore-painting-size-guide">Size guide →</a></p>
+        </div>
+        <div>
+          <h2 class="section-title" style="margin-bottom:14px">Frequently asked questions</h2>
+          ${TGSEO.faqHTML(window.TG.faqs.slice(1, 7))}
+          <p style="margin-top:14px"><a class="link" href="/faq">See all FAQs →</a></p>
+        </div>
+      </div>
+    </section>
+
     <section class="section artisan-band">
       <div class="container split" style="align-items:start">
         <div>
           <div class="eyebrow">Meet the hands behind your painting</div>
           <h2 class="section-title" style="margin-bottom:18px">Each piece takes 3–6 weeks of patient handwork</h2>
           <div class="video"><div><div class="play">${icon.play}</div>[Video: artisan applying gold foil, 60 sec]</div></div>
-          <p style="margin-top:14px"><a class="link" href="#/artisans">Read our artisans' stories →</a></p>
+          <p style="margin-top:14px"><a class="link" href="/artisans">Read our artisans' stories →</a></p>
         </div>
         <div>
           <h3 style="font-size:24px;margin-bottom:16px">In our customers' homes</h3>
@@ -312,7 +370,7 @@
       const qs = new URLSearchParams();
       for (const [k, v] of f) if (v) qs.set(k, v);
       qs.set('finder', '1');
-      location.hash = '#/shop?' + qs.toString();
+      go('/shop?' + qs.toString());
     });
   }
 
@@ -324,14 +382,15 @@
   // ---------------------------------------------------------------- shop
   const FOR_MAP = { parents: 'parents', couple: 'wedding', corporate: 'corporate' };
 
-  function renderShop(q) {
-    const f = { q: q.get('q') || '', deity: q.get('deity') || '', price: q.get('price') || '', occasion: q.get('occasion') || '', for: q.get('for') || '', sort: q.get('sort') || 'bestseller' };
+  function renderShop(q, deityPath) {
+    const f = { q: q.get('q') || '', deity: deityPath || q.get('deity') || '', price: q.get('price') || '', occasion: q.get('occasion') || '', for: q.get('for') || '', sort: q.get('sort') || 'bestseller' };
     const link = (changes) => {
       const n = new URLSearchParams(q);
-      n.delete('finder');
-      Object.entries(changes).forEach(([k, v]) => (v ? n.set(k, v) : n.delete(k)));
+      n.delete('finder'); n.delete('deity');
+      let dz = f.deity;
+      Object.entries(changes).forEach(([k, v]) => { if (k === 'deity') dz = v; else if (v) n.set(k, v); else n.delete(k); });
       const s = n.toString();
-      return '#/shop' + (s ? '?' + s : '');
+      return (dz ? '/shop/' + dz : '/shop') + (s ? '?' + s : '');
     };
     const needle = f.q.toLowerCase();
     let list = P.map((p) => ({ p, s: sizeInBucket(p, f.price) })).filter(({ p, s }) => {
@@ -362,15 +421,15 @@
     let title = 'All Tanjore paintings';
     if (q.get('finder')) title = 'Our picks for you';
     else if (f.q) title = `Results for “${esc(f.q)}”`;
-    else if (f.deity) title = `${esc(deityName(f.deity))} paintings`;
+    else if (f.deity) title = esc((DEITIES.find((d) => d.slug === f.deity) || {}).title || deityName(f.deity) + ' paintings');
     else if (occ) title = `${esc(occ.name)} gifts`;
-    setTitle(title.replace(/<[^>]+>|&[a-z]+;/g, ''));
 
     app.innerHTML = `
     <div class="container">
       <div class="shop-head">
-        <div class="crumbs" style="padding:0 0 10px"><a href="#/">Home</a> / Shop</div>
+        <nav class="crumbs" aria-label="Breadcrumb" style="padding:0 0 10px"><a href="/">Home</a> / ${f.deity ? `<a href="/shop">Shop</a> / ${esc(deityName(f.deity))}` : 'Shop'}</nav>
         <h1>${title}</h1>
+        <p class="intro">${esc((DEITIES.find((d) => d.slug === f.deity) || {}).intro || 'Handmade Tanjore paintings in 22K gold foil and Jaipur stones, made by artisan families in Thanjavur. Every piece ships insured with a QR certificate of authenticity.')}</p>
         <div class="muted">${list.length} handmade piece${list.length === 1 ? '' : 's'} · every painting ships with a certificate of authenticity${relaxed ? ' · showing close matches' : ''}</div>
       </div>
       <div class="filters">
@@ -386,13 +445,15 @@
       </div>
       ${list.length ? `<div class="grid-4">${list.map((x) => card(x.p, x.s)).join('')}</div>` : `
         <div class="empty"><h3>No paintings match these filters</h3><p>Try a different budget, or ask our art advisor. We also make custom pieces.</p>
-        <a class="btn btn-outline" href="#/shop">Clear filters</a> <a class="btn btn-wa" style="width:auto" target="_blank" rel="noopener" href="${wa('Hello, I am looking for a Tanjore painting: ' + (f.q || deityName(f.deity) || ''))}">${icon.wa} Ask on WhatsApp</a></div>`}
-      ${f.occasion === 'corporate' || f.for === 'corporate' ? `<div class="note-box" style="margin-top:28px"><b>Ordering 10 or more?</b>Get bulk pricing, branded message cards and staggered delivery. <a class="link" href="#/corporate">See corporate gifting →</a></div>` : ''}
+        <a class="btn btn-outline" href="/shop">Clear filters</a> <a class="btn btn-wa" style="width:auto" target="_blank" rel="noopener" href="${wa('Hello, I am looking for a Tanjore painting: ' + (f.q || deityName(f.deity) || ''))}">${icon.wa} Ask on WhatsApp</a></div>`}
+      ${f.occasion === 'corporate' || f.for === 'corporate' ? `<div class="note-box" style="margin-top:28px"><b>Ordering 10 or more?</b>Get bulk pricing, branded message cards and staggered delivery. <a class="link" href="/corporate">See corporate gifting →</a></div>` : ''}
+      <section class="section" style="padding-bottom:0"><h2 class="section-title" style="font-size:24px;margin-bottom:12px">Not sure which painting to choose?</h2>
+        <p>Read our <a class="link" href="/learn/tanjore-painting-size-guide">size guide</a>, the <a class="link" href="/learn/vastu-placement-guide">Vastu placement guide</a> or <a class="link" href="/learn/how-to-spot-a-real-tanjore-painting">how to spot a real Tanjore painting</a>, or browse <a class="link" href="/faq">FAQs</a>.</p></section>
       <div style="height:70px"></div>
     </div>`;
-    $('#fPrice').addEventListener('change', (e) => (location.hash = link({ price: e.target.value })));
-    $('#fOcc').addEventListener('change', (e) => (location.hash = link({ occasion: e.target.value })));
-    $('#fSort').addEventListener('change', (e) => (location.hash = link({ sort: e.target.value === 'bestseller' ? '' : e.target.value })));
+    $('#fPrice').addEventListener('change', (e) => go(link({ price: e.target.value })));
+    $('#fOcc').addEventListener('change', (e) => go(link({ occasion: e.target.value })));
+    $('#fSort').addEventListener('change', (e) => go(link({ sort: e.target.value === 'bestseller' ? '' : e.target.value })));
   }
 
   // ---------------------------------------------------------------- product
@@ -415,7 +476,6 @@
     const views = ['Front', 'Gold close-up', '3D relief', 'In a room', 'Certificate'];
     const related = P.filter((x) => x !== p).map((x) => ({ x, score: x.occasions.filter((o) => p.occasions.includes(o)).length + (x.deity === p.deity ? 1 : 0) }))
       .sort((a, b) => b.score - a.score || a.x.bestseller - b.x.bestseller).slice(0, 4).map((r) => r.x);
-    setTitle(p.name);
 
     const draw = () => {
       const price = unitPrice(p, st.size, st.frame, st.gift);
@@ -426,7 +486,7 @@
       const advisorMsg = `Hello Thanjai Gold, I'm interested in "${p.name}" (${sz.label}, ${fr.name} frame, ${inr(price)}). Can you help me?`;
       const tabBody = {
         story: `<p>${esc(p.story)}</p><p class="muted small">Painted by [Artisan name], Thanjavur. Each painting is unique: small variations in stone placement and gold work are the signature of handwork.</p>`,
-        vastu: `<p>${esc(p.vastu)}</p><p class="muted small">Not sure about your wall? Send a photo on WhatsApp and our advisor will suggest the right size and placement. <a class="link" href="#/page/vastu">Read the Vastu guide →</a></p>`,
+        vastu: `<p>${esc(p.vastu)}</p><p class="muted small">Not sure about your wall? Send a photo on WhatsApp and our advisor will suggest the right size and placement. <a class="link" href="/learn/vastu-placement-guide">Read the Vastu guide →</a></p>`,
         specs: `<table class="specs">
           <tr><td>Size (artwork)</td><td>${sz.label}</td></tr>
           <tr><td>Size with frame</td><td>approx. ${sz.w + 4} × ${sz.h + 4} in</td></tr>
@@ -440,14 +500,14 @@
 
       app.innerHTML = `
       <div class="container">
-        <div class="crumbs"><a href="#/">Home</a> / <a href="#/shop?deity=${p.deity}">${esc(deityName(p.deity))}</a> / ${esc(p.name)}</div>
+        <nav class="crumbs" aria-label="Breadcrumb"><a href="/">Home</a> / <a href="/shop/${p.deity}">${esc(deityName(p.deity))}</a> / ${esc(p.name)}</nav>
         <div class="pdp">
           <div class="pdp-gallery">
             <div class="gallery-main">
               ${p.badge ? `<span class="badge ${badgeCls(p.badge)}">${esc(p.badge)}</span>` : ''}
-              ${art(p, `[${views[st.view]} photo]`, '', fr.swatch)}
+              ${art(p, `[${views[st.view]} photo]`, '', fr.swatch, true)}
               <div class="dots">${views.slice(0, 4).map((_, i) => `<i class="${i === Math.min(st.view, 3) ? 'on' : ''}"></i>`).join('')}</div>
-              <a class="wall-btn" href="#/wall?p=${p.slug}&size=${st.size}&frame=${st.frame}">${icon.wall} View on my wall</a>
+              <a class="wall-btn" href="/wall?p=${p.slug}&size=${st.size}&frame=${st.frame}">${icon.wall} View on my wall</a>
             </div>
             <div class="thumbs">${views.map((v, i) => `<button class="thumb ${i === st.view ? 'active' : ''}" data-view="${i}">${v}</button>`).join('')}</div>
           </div>
@@ -490,6 +550,7 @@
               <div>${icon.shield} Secure UPI, cards &amp; COD</div>
             </div>
             <a class="btn btn-wa" target="_blank" rel="noopener" href="${wa(advisorMsg)}">${icon.wa} Ask our art advisor on WhatsApp</a>
+            ${shareHTML(p)}
           </div>
         </div>
       </div>
@@ -501,8 +562,15 @@
           </div>
           <div class="tab-grid">
             <div>${tabBody}</div>
-            <div class="note-box"><b>Authenticity you can check</b>Scan the QR on your certificate to see your artisan's profile and the making video of your exact piece. <a class="link" href="#/verify">Verify a certificate →</a></div>
+            <div class="note-box"><b>Authenticity you can check</b>Scan the QR on your certificate to see your artisan's profile and the making video of your exact piece. <a class="link" href="/verify">Verify a certificate →</a></div>
           </div>
+        </div>
+      </section>
+
+      <section class="section" style="padding-bottom:0">
+        <div class="container">
+          <div class="section-head"><h2 class="section-title">Questions about this painting</h2></div>
+          ${TGSEO.faqHTML(TGSEO.productFaqs(p), 1)}
         </div>
       </section>
 
@@ -530,6 +598,8 @@
       $$('.size-opt').forEach((b) => b.addEventListener('click', () => { st.size = b.dataset.size; draw(); }));
       $$('.frame-opt').forEach((b) => b.addEventListener('click', () => { st.frame = b.dataset.frame; draw(); }));
       $$('[data-tab]').forEach((b) => b.addEventListener('click', () => { st.tab = b.dataset.tab; draw(); }));
+      const cp = $('[data-copy]');
+      if (cp) cp.addEventListener('click', async () => { try { await navigator.clipboard.writeText(location.origin + '/product/' + p.slug); toast('Link copied'); } catch { toast('Copy failed'); } });
       $('#gift').addEventListener('change', (e) => { st.gift = e.target.checked; draw(); });
       $('#pinForm').addEventListener('submit', (e) => {
         e.preventDefault();
@@ -539,8 +609,8 @@
       });
       const add = (go) => {
         Cart.add({ slug: p.slug, size: st.size, frame: st.frame, gift: st.gift });
-        if (go) location.hash = '#/checkout';
-        else toast(`Added <b>${esc(p.name)}</b> (${sz.label}) <a href="#/cart">View cart →</a>`);
+        if (go) go('/checkout');
+        else toast(`Added <b>${esc(p.name)}</b> (${sz.label}) <a href="/cart">View cart →</a>`);
       };
       $('#addCart').addEventListener('click', () => add(false));
       $('#addCartM').addEventListener('click', () => add(false));
@@ -559,12 +629,24 @@
     draw();
   }
 
+  function shareHTML(p) {
+    const url = encodeURIComponent(location.origin + '/product/' + p.slug);
+    const text = encodeURIComponent(p.name + ' Tanjore painting in 22K gold foil');
+    const img = encodeURIComponent(location.origin + '/img/og/' + p.slug + '.png');
+    return `<div class="share"><span>Share:</span>
+      <a href="https://wa.me/?text=${text}%20${url}" target="_blank" rel="noopener nofollow">WhatsApp</a>
+      <a href="https://www.facebook.com/sharer/sharer.php?u=${url}" target="_blank" rel="noopener nofollow">Facebook</a>
+      <a href="https://pinterest.com/pin/create/button/?url=${url}&media=${img}&description=${text}" target="_blank" rel="noopener nofollow">Pinterest</a>
+      <a href="https://twitter.com/intent/tweet?url=${url}&text=${text}" target="_blank" rel="noopener nofollow">X</a>
+      <button type="button" data-copy>Copy link</button></div>`;
+  }
+
   // ---------------------------------------------------------------- cart
   function lineHTML(l) {
     return `<div class="line">
-      <a href="#/product/${l.p.slug}?size=${l.size}">${art(l.p, '', 'sm', frameById(l.frame).swatch)}</a>
+      <a href="/product/${l.p.slug}?size=${l.size}">${art(l.p, '', 'sm', frameById(l.frame).swatch)}</a>
       <div>
-        <h3><a href="#/product/${l.p.slug}?size=${l.size}">${esc(l.p.name)}</a></h3>
+        <h3><a href="/product/${l.p.slug}?size=${l.size}">${esc(l.p.name)}</a></h3>
         <div class="card-meta">${SIZES[l.size].label} · ${esc(frameById(l.frame).name)} frame${l.gift ? ' · Gift wrapped' : ''}</div>
         <div class="stock ${stockInfo(l.p, l.size).cls}">${stockInfo(l.p, l.size).txt}</div>
         <div><span class="qty"><button data-dec="${l.key}" aria-label="Decrease">−</button><span>${l.qty}</span><button data-inc="${l.key}" aria-label="Increase">+</button></span><button class="remove" data-rm="${l.key}">Remove</button></div>
@@ -590,18 +672,17 @@
   }
 
   function renderCart() {
-    setTitle('Your cart');
     const lines = Cart.lines();
     if (!lines.length) {
-      app.innerHTML = `<div class="container page"><div class="empty"><h1>Your cart is empty</h1><p>Every painting is handmade by a Thanjavur artisan family.</p><a class="btn btn-primary" href="#/shop?sort=bestseller">Shop bestsellers</a></div></div>`;
+      app.innerHTML = `<div class="container page"><div class="empty"><h1>Your cart is empty</h1><p>Every painting is handmade by a Thanjavur artisan family.</p><a class="btn btn-primary" href="/shop?sort=bestseller">Shop bestsellers</a></div></div>`;
       return;
     }
     app.innerHTML = `<div class="container page">
       <h1>Your cart</h1>
       <div class="cart-grid">
         <div>${lines.map(lineHTML).join('')}
-          <p style="margin-top:18px"><a class="link" href="#/shop">← Continue shopping</a></p></div>
-        ${summaryHTML('<a class="btn btn-primary btn-block" href="#/checkout">Proceed to checkout</a>')}
+          <p style="margin-top:18px"><a class="link" href="/shop">← Continue shopping</a></p></div>
+        ${summaryHTML('<a class="btn btn-primary btn-block" href="/checkout">Proceed to checkout</a>')}
       </div></div>`;
     app.addEventListener('click', cartQtyHandler);
   }
@@ -619,9 +700,8 @@
 
   // ---------------------------------------------------------------- checkout
   function renderCheckout() {
-    setTitle('Checkout');
     const lines = Cart.lines();
-    if (!lines.length) { location.hash = '#/cart'; return; }
+    if (!lines.length) { go('/cart', true); return; }
     const total = Cart.total();
     const saved = store.get('tg_customer', {});
     const codOk = total <= C.codLimit;
@@ -693,12 +773,11 @@
       orders[id] = { ...order, id, createdAt: new Date().toISOString() };
       store.set('tg_orders', orders);
       Cart.clear();
-      location.hash = '#/order/' + id;
+      go('/order/' + id);
     });
   }
 
   function renderOrder(id) {
-    setTitle('Order placed');
     const o = store.get('tg_orders', {})[id];
     if (!o) { render404(); return; }
     const payNames = { upi: 'UPI', card: 'Card', emi: 'No-cost EMI', cod: 'Cash on delivery', paypal: 'PayPal' };
@@ -714,7 +793,7 @@
       </div>
       <p class="muted">${o.payment === 'cod' ? 'Our team will call or WhatsApp you to confirm before dispatch.' : 'Our team will WhatsApp you a secure payment link to confirm your order, usually within 2 working hours.'}</p>
       <a class="btn btn-wa" style="width:auto" target="_blank" rel="noopener" href="${wa(msg)}">${icon.wa} Confirm on WhatsApp now</a>
-      <p style="margin-top:18px"><a class="link" href="#/">Back to home</a></p>
+      <p style="margin-top:18px"><a class="link" href="/">Back to home</a></p>
       ${o.offline ? '<p class="error">Note: the order server was not reachable, so this order is saved only in this browser. Please confirm it on WhatsApp.</p>' : ''}
     </div></div>`;
   }
@@ -722,7 +801,6 @@
   // ---------------------------------------------------------------- view on wall
   let wallBg = null; // data URL of the uploaded wall photo (kept in memory for this session)
   function renderWall(q) {
-    setTitle('View on my wall');
     const p0 = bySlug(q.get('p')) || P[0];
     const st = {
       slug: p0.slug,
@@ -731,8 +809,8 @@
       wallIn: 84, x: 0.5, y: 0.36,
     };
     app.innerHTML = `<div class="container page">
-      <div class="crumbs" style="padding-top:0"><a href="#/">Home</a> / View on my wall</div>
-      <h1>See it on your own wall</h1>
+      <nav class="crumbs" aria-label="Breadcrumb" style="padding-top:0"><a href="/">Home</a> / View on my wall</nav>
+      <h1>See a Tanjore painting on your own wall</h1>
       <p class="muted" style="max-width:640px">Upload a photo of your wall, tell us roughly how wide the visible wall is, and drag the painting where you want it. It is drawn at true scale.</p>
       <div class="wall-tool">
         <div class="stage" id="stage">
@@ -772,7 +850,7 @@
       $('#wallInLbl').textContent = `${st.wallIn} in (${(st.wallIn / 12).toFixed(1)} ft)`;
       const price = unitPrice(p, st.size, st.frame, false);
       $('#wallPrice').innerHTML = `<div class="price">${inr(price)}</div><div class="emi">or ${inr(emi(price))}/mo EMI · ${stockInfo(p, st.size).txt}</div>`;
-      $('#wallBuy').href = `#/product/${p.slug}?size=${st.size}`;
+      $('#wallBuy').href = `/product/${p.slug}?size=${st.size}`;
     };
     const fillSizes = () => {
       const p = bySlug(st.slug);
@@ -839,11 +917,10 @@
   }
 
   function renderCustom() {
-    setTitle('Custom portraits');
     app.innerHTML = `<div class="container page"><div class="split" style="align-items:start">
       <div class="prose">
         <div class="eyebrow">Made just for you</div>
-        <h1>Custom Tanjore portraits</h1>
+        <h1>Custom Tanjore portraits from your photo</h1>
         <p>Turn a family photo, a wedding portrait or a beloved family deity into a hand-painted Tanjore heirloom, finished in 22K gold foil.</p>
         <h2>How it works</h2>
         <ol><li>Share your photo and preferred size on WhatsApp or the form.</li><li>Our artisan sends a pencil sketch for your approval within 5 days.</li><li>The painting is made by hand in 4–6 weeks, with progress photos.</li><li>Shipped insured in a wooden crate with a certificate.</li></ol>
@@ -855,15 +932,15 @@
   }
 
   function renderCorporate() {
-    setTitle('Corporate gifts');
     app.innerHTML = `<div class="container page"><div class="split" style="align-items:start">
       <div class="prose">
         <div class="eyebrow">Corporate Diwali &amp; events</div>
-        <h1>Gifts your clients will hang, not store</h1>
+        <h1>Corporate Diwali gifts: authentic Tanjore paintings</h1>
+        <p class="lead"><b>Gifts your clients will hang, not store.</b></p>
         <p>Authentic Tanjore paintings for Diwali, Pongal, client milestones and employee awards, with branded message cards and staggered delivery to multiple addresses.</p>
         <table class="tiers"><tr><th>Quantity</th><th>Bulk discount</th></tr>
           <tr><td>10–24 pieces</td><td>8% off</td></tr><tr><td>25–49 pieces</td><td>12% off</td></tr><tr><td>50+ pieces</td><td>15% off + free branding</td></tr></table>
-        <p class="muted small">GST invoice provided. Popular corporate picks: ${P.filter((p) => p.occasions.includes('corporate')).map((p) => `<a href="#/product/${p.slug}">${esc(p.name)}</a>`).join(', ')}.</p>
+        <p class="muted small">GST invoice provided. Popular corporate picks: ${P.filter((p) => p.occasions.includes('corporate')).map((p) => `<a href="/product/${p.slug}">${esc(p.name)}</a>`).join(', ')}.</p>
       </div>
       <div>${enquiryForm('corporate', `<label class="f"><span>Company</span><input type="text" name="company"></label><label class="f"><span>Quantity</span><input type="number" name="quantity" min="10" placeholder="10+"></label><label class="f full"><span>Budget per piece</span><select name="budget"><option>Under ₹5,000</option><option selected>₹5,000–15,000</option><option>₹15,000+</option></select></label>`)}</div>
     </div></div>`;
@@ -871,11 +948,10 @@
   }
 
   function renderArtisans() {
-    setTitle('Our artisans');
     const A = window.TG.artisans;
     app.innerHTML = `<div class="container page">
       <div class="eyebrow">Meet the hands behind your painting</div>
-      <h1>Our artisan families</h1>
+      <h1>Our Thanjavur artisan families</h1>
       <p class="muted" style="max-width:680px">Every Thanjai Gold painting is made by a GI-registered artisan family in Thanjavur. Each piece takes 3–6 weeks: board preparation, chalk-paste relief, gold-foil work, stone setting and painting.</p>
       <div class="video" style="margin:24px 0 36px;max-width:820px"><div><div class="play">${icon.play}</div>[Video: artisan applying gold foil, 60 sec]</div></div>
       <div class="grid-3">${A.map((a) => `<div class="artisan-card"><div class="ph">[Artisan photo]</div><div class="body"><h3>${esc(a.name)}</h3><div class="muted small">${esc(a.family)} family · ${esc(a.years)} · ${esc(a.specialty)}</div><p style="margin-top:8px">${esc(a.story)}</p></div></div>`).join('')}</div>
@@ -883,12 +959,11 @@
   }
 
   function renderVerify(q) {
-    setTitle('Verify certificate');
     const code = (q.get('code') || '').trim().toUpperCase();
     const cert = code && window.TG.certificates.find((c) => c.code === code);
     const p = cert && bySlug(cert.product);
     app.innerHTML = `<div class="container page" style="max-width:760px">
-      <h1>Verify your certificate</h1>
+      <h1>Verify your Tanjore painting certificate</h1>
       <p class="muted">Every Thanjai Gold painting comes with a signed certificate and QR code. Scan the QR, or enter the certificate number below.</p>
       <form id="vf" class="pin-row" style="max-width:460px">
         <input type="text" name="code" placeholder="e.g. TG-2026-0142" value="${esc(code)}" style="text-transform:uppercase">
@@ -897,7 +972,7 @@
       ${code ? (cert ? `<div class="cert"><div class="split" style="gap:24px;grid-template-columns:160px 1fr">
           <div>${art(p, '[Photo]', 'sm')}</div>
           <div><h3>✓ Genuine Thanjai Gold painting</h3>
-          <table class="specs"><tr><td>Certificate</td><td>${esc(cert.code)}</td></tr><tr><td>Painting</td><td><a href="#/product/${p.slug}">${esc(p.name)}</a></td></tr>
+          <table class="specs"><tr><td>Certificate</td><td>${esc(cert.code)}</td></tr><tr><td>Painting</td><td><a href="/product/${p.slug}">${esc(p.name)}</a></td></tr>
           <tr><td>Artisan</td><td>${esc(cert.artisan)}, ${esc(cert.family)}</td></tr><tr><td>Completed</td><td>${new Date(cert.completed).toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' })}</td></tr>
           <tr><td>Making time</td><td>${cert.weeks} weeks</td></tr><tr><td>Gold</td><td>22K gold foil</td></tr></table></div></div>
           <div class="video" style="margin-top:18px;aspect-ratio:16/7"><div><div class="play">${icon.play}</div>[Making video of this exact piece]</div></div></div>`
@@ -906,33 +981,63 @@
     $('#vf').addEventListener('submit', (e) => {
       e.preventDefault();
       const v = new FormData(e.target).get('code').trim().toUpperCase();
-      location.hash = '#/verify' + (v ? '?code=' + encodeURIComponent(v) : '');
+      go('/verify' + (v ? '?code=' + encodeURIComponent(v) : ''));
     });
   }
 
-  const PAGES = {
-    shipping: ['Shipping & packing', `<p>We ship free across India, fully insured.</p><ul><li><b>Packing:</b> every painting travels in a custom wooden crate with foam corners and bubble wrap.</li><li><b>Dispatch:</b> ready pieces in ${C.dispatchDays} working days; made-to-order pieces in 18–28 days.</li><li><b>Transit:</b> typically ${C.transitDays}–7 days within India. Tracking is shared on WhatsApp.</li><li><b>International:</b> we ship worldwide. Shipping is quoted on WhatsApp.</li></ul>`],
-    returns: ['Returns & damage', `<ul><li><b>7-day easy returns</b> on ready-to-ship pieces, in original packing.</li><li><b>Damage in transit</b> is replaced free. Please record a short unboxing video and message us within 48 hours.</li><li>Custom portraits and made-to-order sizes can't be returned, but are covered against damage.</li><li>Refunds are processed within 5–7 working days of pickup.</li></ul>`],
-    'spot-real': ['How to spot a real Tanjore painting', `<ol><li><b>Raised relief (gesso work):</b> the ornaments and figures are raised by hand with chalk paste, not printed flat.</li><li><b>Real gold foil:</b> 22K gold foil has a warm, soft glow and does not tarnish; imitation foil looks brassy and fades.</li><li><b>Wooden base:</b> traditional pieces are made on seasoned wood with cloth pasted over.</li><li><b>Stones:</b> Jaipur stones are set by hand into the relief work.</li><li><b>Certificate:</b> a genuine piece comes with the artisan's name. Ours can be verified by QR.</li></ol>`],
-    vastu: ['Vastu placement guide', `<ul><li><b>North-east (Ishanya):</b> the most auspicious direction for deity paintings, ideal for Ganesha, Krishna and Balaji.</li><li><b>North:</b> Lakshmi and Kubera for prosperity.</li><li><b>East:</b> Ram Darbar and family deities in the living room.</li><li>Hang at eye level and avoid walls shared with bathrooms or under staircases.</li><li>Avoid placing deity paintings in the bedroom facing the bed.</li></ul><p class="muted">This is general guidance; please follow your family's traditions.</p>`],
-    care: ['Caring for gold foil', `<ul><li>Keep away from direct sunlight, damp walls and kitchen steam.</li><li>Dust the glass with a soft dry cloth; never spray cleaner directly.</li><li>Never open the frame. The gold work is sealed for protection.</li><li>With care, 22K gold foil keeps its glow for generations.</li></ul>`],
-    contact: ['Contact us', `<p>The fastest way to reach us is WhatsApp. Our art advisors reply from 9am to 9pm, all days.</p><p><a class="btn btn-wa" style="width:auto" target="_blank" rel="noopener" href="${wa('Hello Thanjai Gold!')}">${icon.wa} Chat on WhatsApp</a></p><p>[Studio address], Thanjavur, Tamil Nadu [PIN]<br>[Email] · [Phone]</p>`],
-  };
   function renderPage(key) {
-    const pg = PAGES[key];
+    const pg = window.TG.pages[key];
     if (!pg) { render404(); return; }
-    setTitle(pg[0]);
-    app.innerHTML = `<div class="container page"><div class="prose"><div class="crumbs" style="padding-top:0"><a href="#/">Home</a> / ${esc(pg[0])}</div><h1>${esc(pg[0])}</h1>${pg[1]}</div></div>`;
+    const isLearn = key.startsWith('/learn/');
+    const others = TGSEO.articles().filter((a) => a.path !== key);
+    const date = pg.updated ? new Date(pg.updated).toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' }) : '';
+    app.innerHTML = `<div class="container page">
+      <nav class="crumbs" aria-label="Breadcrumb" style="padding-top:0"><a href="/">Home</a> / ${isLearn ? '<a href="/learn">Learn</a> / ' : ''}${esc(pg.title)}</nav>
+      <div class="article-grid">
+        <article class="prose">
+          <h1>${esc(pg.title)}</h1>
+          ${date ? `<p class="byline">By the Thanjai Gold team · Updated <time datetime="${pg.updated}">${date}</time></p>` : ''}
+          ${pg.html}
+          ${key === '/contact' ? `<p><a class="btn btn-wa" style="width:auto" target="_blank" rel="noopener" href="${wa('Hello Thanjai Gold!')}">${icon.wa} Chat on WhatsApp</a></p>` : ''}
+          <p style="margin-top:28px"><a class="btn btn-primary" href="/shop">Shop Tanjore paintings</a></p>
+        </article>
+        <aside class="related">
+          <h2>${isLearn ? 'More guides' : 'Helpful guides'}</h2>
+          <ul>${others.map((a) => `<li><a href="${a.path}">${esc(a.title)}</a></li>`).join('')}</ul>
+          <h2>Popular paintings</h2>
+          <ul>${[...P].sort((a, b) => a.bestseller - b.bestseller).slice(0, 4).map((p) => `<li><a href="/product/${p.slug}">${esc(p.name)}</a></li>`).join('')}</ul>
+        </aside>
+      </div></div>`;
+  }
+
+  function renderLearn() {
+    app.innerHTML = `<div class="container page">
+      <nav class="crumbs" aria-label="Breadcrumb" style="padding-top:0"><a href="/">Home</a> / Learn</nav>
+      <h1>Tanjore painting guides</h1>
+      <p class="intro">Everything you need to choose, place and care for an authentic Tanjore painting, from our Thanjavur artisans and art advisors.</p>
+      <div class="grid-3 learn-grid">${TGSEO.articles().map((a) => `<a class="learn-card" href="${a.path}"><h2>${esc(a.title)}</h2><p>${esc(a.description)}</p><span class="link">Read guide →</span></a>`).join('')}</div>
+      <p style="margin-top:28px">Have a quick question? See our <a class="link" href="/faq">FAQs</a>.</p>
+    </div>`;
+  }
+
+  function renderFaq() {
+    app.innerHTML = `<div class="container page" style="max-width:860px">
+      <nav class="crumbs" aria-label="Breadcrumb" style="padding-top:0"><a href="/">Home</a> / FAQ</nav>
+      <h1>Tanjore painting FAQs</h1>
+      <p class="intro">Quick answers about our handmade Tanjore paintings: the gold, sizes, Vastu placement, shipping, payments and returns.</p>
+      ${TGSEO.faqHTML(window.TG.faqs, 3)}
+      <div class="note-box" style="margin-top:28px"><b>Still have a question?</b>Our art advisors reply on WhatsApp from 9am to 9pm, every day. <a class="link" target="_blank" rel="noopener" href="${wa('Hello, I have a question about Tanjore paintings.')}">Ask on WhatsApp →</a></div>
+    </div>`;
   }
 
   function render404() {
-    setTitle('Not found');
-    app.innerHTML = `<div class="container page"><div class="empty"><h1>Page not found</h1><p>The page you are looking for has moved or doesn't exist.</p><a class="btn btn-primary" href="#/">Go to homepage</a></div></div>`;
+    app.innerHTML = `<div class="container page"><div class="empty"><h1>Page not found</h1><p>The page you are looking for has moved or doesn't exist.</p><a class="btn btn-primary" href="/">Go to homepage</a></div></div>`;
   }
 
   // ---------------------------------------------------------------- boot
+  migrateHashUrl();
   initShell();
-  window.addEventListener('hashchange', route);
+  interceptLinks();
   window.addEventListener('storage', updateCartCount);
   route();
 })();
