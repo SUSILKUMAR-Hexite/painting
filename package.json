@@ -1,0 +1,13 @@
+{
+  "name": "thanjai-gold-mvp",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Thanjai Gold storefront MVP - conversion-first Tanjore painting shop",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
