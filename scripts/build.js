@@ -42,3 +42,53 @@ write('robots.txt', robots(origin));
 write('llms.txt', llms(shared, origin));
 
 console.log(`Built ${pages.length + 1} pages + sitemap.xml, robots.txt, llms.txt for ${origin} -> dist/`);
+
+// ---------------------------------------------------------------- Vercel Build Output API
+// Vercel uses .vercel/output as-is, so clean URLs, redirects, rewrites and headers work
+// regardless of the project's Root Directory / vercel.json settings in the dashboard.
+if (process.env.VERCEL || process.argv.includes('--vercel')) {
+  const OUT = path.join(process.cwd(), '.vercel', 'output');
+  fs.rmSync(OUT, { recursive: true, force: true });
+  fs.mkdirSync(OUT, { recursive: true });
+  fs.cpSync(DIST, path.join(OUT, 'static'), { recursive: true });
+
+  // Serve page.html at /page (clean URLs)
+  const overrides = {};
+  const html = 'text/html; charset=utf-8';
+  for (const p of pages) if (p !== '/') overrides[`${p.slice(1)}.html`] = { path: p.slice(1), contentType: html };
+  overrides['admin.html'] = { path: 'admin', contentType: html };
+
+  const legacy = {
+    '/index': '/', '/index.html': '/', '/page/shipping': '/help/shipping', '/page/returns': '/help/returns', '/page/contact': '/contact',
+    '/page/spot-real': '/learn/how-to-spot-a-real-tanjore-painting', '/page/vastu': '/learn/vastu-placement-guide', '/page/care': '/learn/caring-for-gold-foil',
+  };
+  const reEsc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const security = {
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'strict-origin-when-cross-origin',
+    'X-Frame-Options': 'SAMEORIGIN',
+    'Permissions-Policy': 'camera=(self), geolocation=(), microphone=()',
+  };
+  const config = {
+    version: 3,
+    overrides,
+    routes: [
+      // Permanent redirects
+      ...Object.entries(legacy).map(([from, to]) => ({ src: `^${reEsc(from)}$`, status: 301, headers: { Location: to } })),
+      { src: '^/(.+)/$', status: 301, headers: { Location: '/$1' } },                    // trailing slash
+      { src: '^/(?!admin\\.html$)(.+)\\.html$', status: 301, headers: { Location: '/$1' } }, // /x.html -> /x
+      // Headers
+      { src: '^/(.*)$', headers: security, continue: true },
+      { src: '^/img/(.*)$', headers: { 'Cache-Control': 'public, max-age=604800' }, continue: true },
+      { src: '^/(css|js)/(.*)$', headers: { 'Cache-Control': 'public, max-age=3600' }, continue: true },
+      { src: '^/(cart|checkout|admin|order/.*)$', headers: { 'X-Robots-Tag': 'noindex' }, continue: true },
+      { handle: 'filesystem' },
+      // Order confirmation pages are rendered in the browser
+      { src: '^/order/[^/]+$', dest: '/order/confirmation' },
+      { handle: 'error' },
+      { src: '^/(.*)$', dest: '/404.html', status: 404 },
+    ],
+  };
+  fs.writeFileSync(path.join(OUT, 'config.json'), JSON.stringify(config, null, 2));
+  console.log('Wrote Vercel Build Output API -> .vercel/output');
+}
