@@ -1,4 +1,5 @@
-node_modules/
-dist/
 .vercel/
 data/*.json
+dist/
+node_modules/
+public/dist/

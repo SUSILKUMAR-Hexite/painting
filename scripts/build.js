@@ -6,14 +6,21 @@ const fs = require('fs');
 const path = require('path');
 const { PUBLIC_DIR, loadShared, renderHTML, indexableUrls, sitemap, robots, llms } = require('../lib/site');
 
-const DIST = path.join(__dirname, '..', 'dist');
+// Output goes to ./dist of the directory the build runs in, so it works whether the Vercel
+// Root Directory is the repo root or 'public' (outputDirectory 'dist' is relative to it).
+const DIST = path.join(process.cwd(), 'dist');
 const shared = loadShared();
 
 const vercelDomain = process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL;
 const origin = (process.env.SITE_URL || (vercelDomain ? `https://${vercelDomain}` : shared.TG.config.siteUrl)).replace(/\/+$/, '');
 
 fs.rmSync(DIST, { recursive: true, force: true });
-fs.cpSync(PUBLIC_DIR, DIST, { recursive: true });
+fs.mkdirSync(DIST, { recursive: true });
+for (const entry of fs.readdirSync(PUBLIC_DIR)) {
+  const src = path.join(PUBLIC_DIR, entry);
+  if (path.resolve(src) === DIST) continue; // when building inside public/, skip public/dist itself
+  fs.cpSync(src, path.join(DIST, entry), { recursive: true });
+}
 fs.rmSync(path.join(DIST, 'index.html')); // replaced by the pre-rendered home page below
 
 const write = (rel, content) => {
