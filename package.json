@@ -5,7 +5,9 @@
   "description": "Thanjai Gold storefront MVP - conversion-first Tanjore painting shop",
   "scripts": {
     "start": "node server.js",
-    "dev": "node server.js"
+    "dev": "node server.js",
+    "build": "node scripts/build.js",
+    "gen:images": "node scripts/gen-images.js && node scripts/gen-og.js"
   },
   "engines": {
     "node": ">=18"
